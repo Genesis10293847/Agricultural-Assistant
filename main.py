@@ -1,19 +1,16 @@
-"""Agri Assistant: a web interface for the local RAG chatbot.
+"""Agri Assistant: web interface (no vectors, no embeddings).
 
-Run (venv active, Ollama running):
-    streamlit run app.py
+Run (venv active, Ollama running for the generated-answer mode):
+    streamlit run main.py
 
-It reuses vector.py (the knowledge base + retriever), so build the database
-once with `python main.py` first, or just let this app build it on first load.
-Works with both the PDF version and the CSV version of vector.py.
+Knowledge comes only from corpus.md (+ glossary.json) via knowledge.py.
 """
 import html
-from collections import Counter
 
 import streamlit as st
 import streamlit.components.v1 as components
-from langchain_core.prompts import ChatPromptTemplate
-# from langchain_ollama.llms import OllamaLLM
+
+import knowledge
 
 st.set_page_config(
     page_title="Agri Assistant",
@@ -24,18 +21,6 @@ st.set_page_config(
 
 # ----------------------------------------------------------------- settings
 DEFAULT_MODELS = ["llama3.2", "llama3.1:8b"]
-
-# Keep identical to the template in main.py
-PROMPT = """
-You are an assistant that answers questions about the provided documents.
-Answer using ONLY the excerpts below. If the answer is not in the excerpts,
-say that you don't have information on it.
-
-Excerpts:
-{reviews}
-
-Question: {question}
-"""
 
 # ---------------------------------------------------------------- styling
 CSS = """
@@ -50,14 +35,8 @@ CSS = """
 html, body, .stApp, [class*="css"]{ font-family: Roboto, Arial, Helvetica, sans-serif; color:var(--ink); }
 .stApp { background: var(--background-color); }
 [data-testid="stChatMessage"] { background: var(--secondary-background-color); }   
-footer, [data-testid="stDeployButton"], [data-testid="stMainMenu"]{ display:none !important; }
-[data-testid="stHeader"]{
-  height:0 !important; min-height:0 !important; padding:0 !important;
-  border:0 !important; background:transparent !important; overflow:visible !important;
-}
-[data-testid="stExpandSidebarButton"]{
-  position:fixed !important; top:.5rem; left:.5rem; z-index:1001;
-}
+footer, [data-testid="stDeployButton"]{ display:none !important; }
+[data-testid="stHeader"]{ background:#ffffff; border-bottom:1px solid var(--line); }
 .block-container{ padding-top:0.5rem; padding-bottom:2rem; max-width:none; }
 a{ color:var(--link); }
 .sticky-intro{
@@ -138,9 +117,6 @@ body:has([data-testid="stSidebar"][data-collapsed="false"]) .sticky-intro{
   .bot-thinking::before{ animation:none; content:"🌾"; }
 }
 
-/* start */
-
-
 /* buttons */
 div.stButton > button{ width:100%; background:#fff; color:var(--link); border:1px solid #cbd5e1;
   border-radius:4px; justify-content:flex-start; text-align:left; }
@@ -156,6 +132,8 @@ div.stButton > button:hover p{ color:#fff !important; }
 """
 
 HEADER = """
+<div class="utility"><span>A student project inspired by the DA-CAR website</span>
+<span>Answers come only from the loaded documents. Runs locally.</span></div>
 <div class="masthead"><div class="mast-inner">
   <div class="mark">🌾</div>
   <div>
@@ -177,17 +155,20 @@ st.markdown(CSS, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------- backend
-@st.cache_resource(show_spinner="Loading the knowledge base (first run may take a while)...")
-def load_store():
-    import vector  # builds or loads the Chroma database
-    return vector.store
+def _mtime(path):
+    return path.stat().st_mtime if path.exists() else 0
+
+
+@st.cache_resource(show_spinner="Loading the knowledge base...")
+def load_kb(corpus_mtime, glossary_mtime):
+    # the mtimes are only cache keys: editing corpus.md or glossary.json reloads it
+    return knowledge.KnowledgeBase()
 
 
 try:
-    store = load_store()
-except (Exception, SystemExit) as e:
+    kb = load_kb(_mtime(knowledge.CORPUS_PATH), _mtime(knowledge.GLOSSARY_PATH))
+except Exception as e:
     st.error(f"Could not load the knowledge base: {e}")
-    st.info("Check that Ollama is running, the models are installed, and your PDFs are in the docs folder.")
     st.stop()
 
 
@@ -202,37 +183,6 @@ def installed_models():
         return DEFAULT_MODELS
 
 
-@st.cache_resource
-def get_chain(model_name):
-    return ChatPromptTemplate.from_template(PROMPT) | OllamaLLM(model=model_name)
-
-
-@st.cache_data(show_spinner=False)
-def kb_summary(_store):
-    """Returns (number of passages, table rows) describing what is stored."""
-    metas = _store.get(include=["metadatas"])["metadatas"] or []
-    if any("source" in m for m in metas):
-        chunks, pages = Counter(), {}
-        for m in metas:
-            name = str(m.get("source", "?")).replace("\\", "/").split("/")[-1]
-            chunks[name] += 1
-            pages.setdefault(name, set()).add(m.get("page", 0))
-        rows = [{"Document": n, "Pages": len(pages[n]), "Passages": c} for n, c in sorted(chunks.items())]
-    else:
-        rows = [{"ID": m.get("id", ""), "Title": m.get("title", ""), "Category": m.get("category", "")} for m in metas]
-    return len(metas), rows
-
-
-def source_label(doc):
-    m = doc.metadata
-    if "source" in m:
-        name = str(m["source"]).replace("\\", "/").split("/")[-1]
-        return f"{name}, p. {int(m.get('page', 0)) + 1}"
-    if "title" in m:
-        return f"{m['title']} ({m.get('id', '')})"
-    return "Unknown source"
-
-
 def user_bubble(text):
     """Right-aligned chat bubble for the person's own message (text is escaped)."""
     st.markdown(
@@ -244,37 +194,87 @@ def user_bubble(text):
 def render_sources(sources, excerpts):
     for s in sources:
         st.caption(f"📄 {s['label']}")
+        for q in s.get("quotes", []):
+            st.markdown(f"> {q}")
         if excerpts:
-            st.text(s["text"][:400])
+            st.text(s["text"][:600])
+
+
+def render_result(res, excerpts):
+    """Draws one assistant reply and returns the dict to store in the chat history."""
+    status = res["status"]
+    if status == "answer":
+        st.markdown(res["answer"])
+        if res.get("kind") == "glossary":
+            st.caption("📖 From the project glossary. The passages below use the related words.")
+        else:
+            st.caption("✅ Quotes and numbers verified against the sources" if res.get("verified")
+                       else "⚠️ Not verified against the sources")
+        sources, content = res["sources"], res["answer"]
+    elif status == "passages":
+        st.markdown("Here are the most relevant passages from the documents:")
+        for s in res["results"]:
+            st.markdown(f"**{s['label']}**")
+            st.markdown(s["text"])
+        if res.get("hint"):
+            st.info(res["hint"])
+        sources, content = [], "Here are the most relevant passages from the documents."
+    else:  # refused / error
+        st.markdown(res["message"])
+        sources, content = res.get("results") or res.get("related") or [], res["message"]
+    if res.get("understood") and status in ("answer", "passages"):
+        st.caption("🔎 Searched for: " + ", ".join(res["understood"]))
+    if sources:
+        if res.get("kind") == "glossary":
+            title = "Related passages"
+        elif res.get("related"):
+            title = "Closest passages (they do not answer the question)"
+        else:
+            title = "Sources"
+        with st.expander(f"{title} ({len(sources)})"):
+            render_sources(sources, excerpts)
+    return {"role": "assistant", "content": content, "sources": sources,
+            "status": status, "verified": res.get("verified"), "raw": res}
 
 
 # ---------------------------------------------------------------- state
 st.session_state.setdefault("messages", [])
-
-n_passages, kb_rows = kb_summary(store)
 
 # ---------------------------------------------------------------- page
 models = installed_models()
 default_idx = models.index("llama3.2") if "llama3.2" in models else 0
 with st.sidebar:
     st.markdown('<div class="wtitle">Knowledge base</div>', unsafe_allow_html=True)
-    st.caption(f"{len(kb_rows)} entries · {n_passages} searchable passages")
+    rows = kb.summary()
+    st.caption(f"{len(rows)} documents · {len(kb.chunks)} searchable sections")
     with st.expander("View contents"):
-        st.dataframe(kb_rows, hide_index=True)
+        st.dataframe(rows, hide_index=True)
 
-    st.markdown('<div class="wtitle">AI settings</div>', unsafe_allow_html=True)
+    st.markdown('<div class="wtitle">Answer settings</div>', unsafe_allow_html=True)
+    use_llm = st.toggle(
+        "Write answers with the AI model",
+        value=True,
+        help="Off = show the matching passages only. No model is used at all.",
+    )
     model_name = st.selectbox(
         "Chat model",
         models,
         index=default_idx,
-        help="Larger models such as llama3.1:8b follow instructions better but are slower.",
+        disabled=not use_llm,
+        help="Larger models such as llama3.1:8b follow the rules better but are slower.",
     )
-    top_k = st.slider(
-        "Passages to retrieve",
-        1,
-        8,
-        3,
-        help="How many pieces of the documents the model reads for each question.",
+    strict = st.toggle(
+        "Require verified quotes",
+        value=True,
+        disabled=not use_llm,
+        help="Discard any answer whose quotes or numbers are not found in the sources.",
+    )
+    top_k = st.slider("Passages to read", 1, 8, 3,
+                      help="How many sections of the documents are used for each question.")
+    min_cov = st.slider(
+        "Match strictness", 0.2, 1.0, 0.5, 0.05,
+        help="Share of the question's key words that must appear in a section. "
+             "Higher = refuses more often.",
     )
     show_excerpts = st.toggle("Show excerpts under answers", value=False)
     if st.button("Clear chat"):
@@ -316,10 +316,7 @@ for m in st.session_state.messages:
         user_bubble(m["content"])
     else:
         with st.chat_message("assistant", avatar="🌾"):
-            st.markdown(m["content"])
-            if m.get("sources"):
-                with st.expander(f"Sources ({len(m['sources'])})"):
-                    render_sources(m["sources"], show_excerpts)
+            render_result(m["raw"], show_excerpts)
 
 if question:
     st.session_state.messages.append({"role": "user", "content": question})
@@ -330,31 +327,14 @@ if question:
             '<div class="bot-thinking" role="status" aria-label="Assistant is responding"></div>',
             unsafe_allow_html=True,
         )
-        try:
-            docs = store.as_retriever(search_kwargs={"k": top_k}).invoke(question)
-            sources = [{"label": source_label(d), "text": d.page_content} for d in docs]
-            context = "\n\n".join(d.page_content for d in docs)
-            stream = get_chain(model_name).stream({"reviews": context, "question": question})
-
-            def response_stream():
-                for chunk in stream:
-                    if chunk:
-                        thinking.empty()
-                    yield chunk
-
-            answer = st.write_stream(response_stream())
-            thinking.empty()
-            with st.expander(f"Sources ({len(sources)})"):
-                render_sources(sources, show_excerpts)
-            st.session_state.messages.append(
-                {"role": "assistant", "content": answer, "sources": sources}
-            )
-        except Exception as e:
-            thinking.empty()
-            st.error(
-                f"Could not get an answer: {e}\n\n"
-                "Make sure the Ollama app is running and the selected model is installed."
-            )
-
+        res = knowledge.ask(
+            kb, question, model=model_name if use_llm else None, k=top_k,
+            min_coverage=min_cov, use_llm=use_llm, strict=strict,
+        )
+        thinking.empty()
+        st.session_state.messages.append(render_result(res, show_excerpts))
+        if res["status"] == "error":
+            st.info("Make sure the Ollama app is running and the selected model is installed, "
+                    "or switch off 'Write answers with the AI model' to see passages only.")
 
 st.markdown(FOOTER, unsafe_allow_html=True)

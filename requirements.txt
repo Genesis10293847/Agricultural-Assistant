@@ -1,6 +1,2 @@
-langchain-core
-langchain-ollama
-langchain-chroma
-langchain-community
-langchain-text-splitters
-pypdf
+streamlit
+ollama
