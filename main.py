@@ -14,7 +14,7 @@ except ImportError:
     from langchain.text_splitter import RecursiveCharacterTextSplitter
 
 MD_DIR = "md"
-CHUNK_SIZE, CHUNK_OVERLAP = 1000, 200
+CHUNK_SIZE, CHUNK_OVERLAP = 1000, 200 
 
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 GUIDE_HEAD = re.compile(
@@ -29,6 +29,8 @@ def md_files(md_dir=MD_DIR, files=None):
 
 
 def unescape(text):
+    """Undo Markdown backslash escapes (\\# \\> \\*\\* 5\\.) and trailing line-break backslashes, which
+    some converters or editors add and which would hide the '# title' / '> **Source:**' header."""
     text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!>|~])", r"\1", text)
     return re.sub(r"\\[ \t]*$", "", text, flags=re.M)
 
@@ -37,6 +39,9 @@ LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
 
 
 def unwrap(paragraph):
+    """Join hard-wrapped lines (e.g. pandoc's 72-column output) back into whole sentences.
+    Each list item stays on its own line, with its wrapped continuation lines joined to it.
+    Headings and table rows are never joined to their neighbours."""
     out = []
     for line in paragraph.split("\n"):
         keep_apart = (not out or LIST_ITEM.match(line)
@@ -50,12 +55,15 @@ def unwrap(paragraph):
 
 
 def clean(text):
+    """Light cleanup: stray HTML tags, bare page numbers, repeated footer paragraphs."""
     text = PAGE_NUM_LINE.sub("", HTML_TAG.sub("", text))
     paras = [unwrap(p.strip()) for p in re.split(r"\n\s*\n", text)]
     return "\n\n".join(p for p in paras if p and not BOILERPLATE.search(p))
 
 
 def load_documents(md_dir=MD_DIR, files=None):
+    """Replaces PyPDFLoader: the PDFs are already Markdown. A merged file is split into
+    one Document per guide so every passage keeps its guide title as metadata."""
     docs = []
     for path in md_files(md_dir, files):
         text = unescape(path.read_text(encoding="utf-8", errors="ignore"))
@@ -74,6 +82,9 @@ def load_documents(md_dir=MD_DIR, files=None):
 
 
 def split_sections(text, min_len=120):
+    """Cut a guide at its markdown headings so each section becomes its own passage.
+    A heading with almost no text under it (e.g. a title directly above a sub-heading)
+    is joined to the section that follows it."""
     out, carry = [], ""
     for part in re.split(r"\n(?=#{1,6}[ \t])", text.strip()):
         part = f"{carry}\n\n{part}".strip() if carry else part.strip()
@@ -91,6 +102,8 @@ def split_sections(text, min_len=120):
 
 
 def split_documents(documents, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP):
+    """Section split first (one passage per heading), then the lab's RecursiveCharacterTextSplitter
+    for any section longer than chunk_size."""
     sections = [Document(page_content=sec, metadata=dict(doc.metadata))
                 for doc in documents for sec in split_sections(doc.page_content)]
     splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
@@ -104,6 +117,7 @@ def split_documents(documents, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLA
 
 
 def get_index(md_dir=MD_DIR, files=None):
+    """The whole 'index' is just the list of passages, rebuilt in memory (takes well under a second)."""
     return split_documents(load_documents(md_dir, files))
 
 
@@ -169,6 +183,7 @@ SAFE_WEED_CONTROL = re.compile(
 
 
 def normalize_query_language(question):
+    """Translate common Tagalog question forms and crop names into BM25-searchable terms."""
     normalized = unicodedata.normalize("NFKC", question)
     for pattern, replacement in TAGALOG_REPLACEMENTS:
         normalized = pattern.sub(replacement, normalized)
@@ -176,6 +191,7 @@ def normalize_query_language(question):
 
 
 def query_language_response(question):
+    """Ask users to use English when a common Tagalog question word is present."""
     normalized = unicodedata.normalize("NFKC", question)
     if TAGALOG_QUESTION_WORD.search(normalized):
         return "I can only understand English. Please ask your question in English."
@@ -183,6 +199,7 @@ def query_language_response(question):
 
 
 def query_topic_response(question):
+    """Return guidance when a question has no usable topic for keyword search."""
     normalized = normalize_query_language(question)
     terms = tokenize(normalized)
     if not terms or all(HARMFUL_ACTION.fullmatch(term) for term in terms):
@@ -191,6 +208,7 @@ def query_topic_response(question):
 
 
 def query_restriction_response(question):
+    """Return a user-facing refusal for profanity or intentional requests to harm plants."""
     normalized = normalize_query_language(question)
     if PROFANITY.search(unicodedata.normalize("NFKC", question)):
         return "Please rephrase your question without profanity, and I’ll try to help with your agriculture question."
@@ -214,6 +232,10 @@ def stem(word):
     """Very light stemmer: 'seeds' -> 'seed', 'composting' -> 'compost', 'planted' -> 'plant'."""
     if word in {"seedbed", "series", "species"}:
         return word
+    if word in {"production", "produced", "producing"}:
+        return "produce"
+    if word.endswith("oes") and len(word) > 5:
+        return word[:-2]
     if word.endswith("ies") and len(word) > 4:
         return word[:-3] + "y"
     for suffix in ("ing", "ed", "s"):
@@ -245,25 +267,30 @@ COMPOST_ACTION_QUERY = re.compile(
     r"\bhow\s+(?:do|to|can|should|does)\b.*\bcompost(?:ing)?\b", re.I)
 GROWING_QUERY = re.compile(
     r"\b(?:grow(?:ing)?|cultivat(?:e|ing|ion)|farm(?:ing)?|rais(?:e|ing)|"
-    r"plant(?:ing)?|propagat(?:e|ing|ion))\b", re.I)
+    r"plant(?:ing)?|propagat(?:e|ing|ion)|produc(?:e|es|ed|ing|tion))\b", re.I)
 QUERY_ACTION_WORDS = {
     "grow", "growing", "cultivate", "cultivating", "cultivation", "cultivat",
     "farm", "farming", "raise", "raising", "rais", "plant", "planting",
+    "produce", "produces", "produced", "producing", "production",
     "seed", "seedling", "seedbed", "soil", "land", "preparation", "prepare",
     "sow", "sowing", "transplant", "transplanting", "propagation", "nursery",
     "site", "selection", "step", "steps", "make", "making", "build", "building",
     "create", "creating", "process", "processing", "procedure", "method",
     "propagate", "propagating", "propagation", "propagat",
 }
-START_STAGE_HEADING = re.compile(
+GROWING_GUIDANCE_HEADING = re.compile(
     r"\b(?:site selection|variety selection|site preparation|(?:soil|land) preparation|"
     r"potting medium|growing medium|planting materials?|"
-    r"seed(?:ling)?(?:bed)?(?: preparation| production)?|sowing|planting|"
+    r"seed(?:ling)?(?:bed)?(?: preparation| production)?|minimum soil depths?|"
+    r"root systems?|sowing|planting|"
     r"transplanting|rooting|nursery)\b", re.I)
 HEADING_LINE = re.compile(r"^#{1,6}[ \t]+(.+)$", re.M)
 
 
 class BM25Retriever:
+    """Plain-Python BM25: scores each passage by the question's words, weighted by how rare each word is.
+    Headings count extra, and crop-specific growing queries prefer matching cultivation guidance."""
+
     def __init__(self, chunks, k1=1.5, b=0.5, heading_boost=3):
         self.chunks, self.k1, self.b = chunks, k1, b
         self.tf = []
@@ -281,6 +308,7 @@ class BM25Retriever:
         self.idf = {w: math.log(1 + (n - d + 0.5) / (d + 0.5)) for w, d in df.items()}
 
     def query_terms(self, question):
+        """{word: weight}. Exact query terms dominate; true aliases are lower-weight hints."""
         query_tokens = tokenize(question)
         terms = {w: 1.0 for w in query_tokens}
         for alias, alternatives in ALIASES.items():
@@ -305,9 +333,10 @@ class BM25Retriever:
         explicit_procedure = bool(EXPLICIT_PROCEDURE.search(question))
         procedure_query = bool(PROCEDURE_QUERY.search(question) or COMPOST_ACTION_QUERY.search(question))
         definition_query = bool(WHAT_IS.match(question))
-        prefer_starting_stage = bool(GROWING_QUERY.search(question) and topic_terms)
+        prefer_growing_guidance = bool(GROWING_QUERY.search(question) and topic_terms)
         scored = []
         topic_scored = []
+        growing_guidance_scored = []
         procedure_sequence = False
         for i, tf in enumerate(self.tf):
             heading = self._heading(i)
@@ -315,6 +344,7 @@ class BM25Retriever:
             topic_overlap = topic_terms.intersection(heading_terms)
             min_topic_overlap = max(1, math.ceil(len(topic_terms) * 0.6))
             topic_matches_heading = len(topic_overlap) >= min_topic_overlap
+            topic_matches_passage = len(topic_terms.intersection(tf)) >= min_topic_overlap
             if definition_query and topic_terms and not topic_overlap:
                 continue
             norm = self.k1 * (1 - self.b + self.b * self.length[i] / self.avg)
@@ -324,13 +354,18 @@ class BM25Retriever:
                                             and topic_terms and not topic_matches_heading))
             if (score > 0 and explicit_procedure and topic_matches_heading):
                 score *= 1.25
-            if (score > 0 and prefer_starting_stage and START_STAGE_HEADING.search(heading)
-                    and topic_matches_heading):
+            if (score > 0 and prefer_growing_guidance and GROWING_GUIDANCE_HEADING.search(heading)
+                    and topic_matches_passage):
                 score *= 1.5
             if score > 0:
                 scored.append((score, i))
+                if (prefer_growing_guidance and topic_matches_passage
+                        and GROWING_GUIDANCE_HEADING.search(heading)):
+                    growing_guidance_scored.append((score, i))
                 if procedure_query and topic_matches_heading:
                     topic_scored.append((score, i))
+        if growing_guidance_scored:
+            scored = growing_guidance_scored
         if topic_scored:
             scored = topic_scored
             if PROCEDURE_SEQUENCE_QUERY.search(question) or COMPOST_ACTION_QUERY.search(question):
@@ -378,6 +413,7 @@ class BM25Retriever:
         return int(item.group(1)) if item else None
 
     def _first_step(self, i):
+        """If passage i is part of a numbered procedure ('Steps 6-7'), go back to where that procedure starts."""
         if not STEP_HEADING.search(self._heading(i)):
             return i
         while (i > 0 and self.chunks[i - 1].metadata["source"] == self.chunks[i].metadata["source"]
@@ -391,6 +427,7 @@ def get_retriever(chunks):
 
 
 def load_passages(chunks):
+    """{(source, chunk number): passage} for every passage, used to find the next passage."""
     return {
         (c.metadata["source"], c.metadata["chunk"]):
             {"title": c.metadata.get("title", ""), "source": c.metadata["source"],
@@ -406,15 +443,21 @@ FOLLOW_UP_WORD = re.compile(r"^\s*(?:more|next|continue)\b", re.I)
 
 
 def is_follow_up(question):
+    """True for 'are there more steps?', 'next', 'continue'... questions that only make sense after an answer.
+    A bare 'more'/'next' only counts when the question is that short, so 'more compost tips' still searches."""
     words = len(question.split())
     return bool((FOLLOW_UP_PHRASE.match(question) and words <= 8) or (FOLLOW_UP_WORD.match(question) and words <= 2))
 
 
 def build_vocabulary(chunks):
+    """Every word (6+ letters) that appears in the knowledge base, used to fix typos in questions."""
     return {w for c in chunks for w in re.findall(r"[a-z]{6,}", c.page_content.lower())}
 
 
 def correct_query(query, vocabulary, cutoff=0.8):
+    """Fix misspelled words using the knowledge base's own vocabulary
+    ('porpagation' -> 'propagation'). Short words and words already in the vocabulary are left alone,
+    since keyword search cannot match a misspelled key term at all."""
     parts = re.findall(r"[A-Za-z]+|[^A-Za-z]+", query)
     fixed = []
     for p in parts:
