@@ -56,7 +56,6 @@ def user_bubble(text):
 
 
 def split_passage(text):
-    """Separate a passage into (heading, topic line, body). The body is the actual answer text."""
     paras = [p.strip() for p in re.split(r"\n\s*\n", text.strip())]
     heading = topic = ""
     if paras and paras[0].startswith("#"):
@@ -71,7 +70,6 @@ STEP_HEADING = re.compile(r"\bsteps?\b", re.I)
 
 
 def is_procedure(heading, topic):
-    """Only step-by-step passages (e.g. 'Making the Compost: Steps 1-5') offer a Next button."""
     return bool(STEP_HEADING.search(f"{heading} {topic}"))
 
 
@@ -80,7 +78,6 @@ def make_result(title, text, source, chunk):
 
 
 def next_message(source, chunk):
-    """Assistant message holding the passage that follows (source, chunk), or None at the end of a guide."""
     nxt = passages.get((source, chunk + 1))
     if not nxt:
         return None
@@ -89,7 +86,6 @@ def next_message(source, chunk):
 
 
 def show_next(source, chunk):
-    """Button callback: runs only when the user clicks 'Next passage'."""
     msg = next_message(source, chunk)
     if msg:
         st.session_state.messages.append(msg)
