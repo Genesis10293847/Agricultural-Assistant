@@ -1,3 +1,13 @@
+## Name of Members:
+
+```
+Cabrera, Gabel Ethan
+Donato, Ralph
+Kewan, Keith
+Monje, Genesis Paul
+Peña, Aljon
+```
+
 ## Setup
 
 Open PowerShell in this project folder and run:
