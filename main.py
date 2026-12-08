@@ -1,19 +1,3 @@
-"""
-Retrieval-only RAG, no LLM and no vectors.
-
-Lab 2.1 step                                   Here
----------------------------------------------  ------------------------------------------
-2. Load + RecursiveCharacterTextSplitter       load_documents() + split_documents()
-3. Embeddings + Chroma                         (left out on purpose: vectors are not allowed)
-4. Retriever                                   BM25Retriever (keyword search, plain Python)
-5. Prompt + Ollama + RetrievalQA               (left out on purpose: no LLM, the passages are the answer)
-
-Setup:
-    pip install langchain-core langchain-text-splitters streamlit
-
-Try it:
-    python main.py "when should strawberries be harvested?"
-"""
 import difflib
 import math
 import re
@@ -30,10 +14,9 @@ except ImportError:
     from langchain.text_splitter import RecursiveCharacterTextSplitter
 
 MD_DIR = "md"
-CHUNK_SIZE, CHUNK_OVERLAP = 1000, 200  # same values as the lab
+CHUNK_SIZE, CHUNK_OVERLAP = 1000, 200
 
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
-# One guide in the merged file: "# title" then "> **Source:** file.pdf | **Pages:** n"
 GUIDE_HEAD = re.compile(
     r"^# (?!\*)(.+?)\n+> \*{0,2}Source:\*{0,2} (.+?) \| \*{0,2}Pages:\*{0,2} (\d+)[^\n]*\n", re.M)
 HTML_TAG = re.compile(r"</?(?:u|b|i|em|strong|span|br|sup|sub|font|mark)\b[^>]*>", re.I)
@@ -41,14 +24,11 @@ PAGE_NUM_LINE = re.compile(r"^[ \t]*\d{1,3}[ \t]*$\n?", re.M)
 BOILERPLATE = re.compile(r"AGRICULTURAL TRAINING INSTITUTE|Developed and Produced by|Telefax No|ati_car@", re.I)
 
 
-# ------------------------------------------------- step 2: load and chunk
 def md_files(md_dir=MD_DIR, files=None):
     return [Path(f) for f in files] if files else sorted(Path(md_dir).rglob("*.md"))
 
 
 def unescape(text):
-    """Undo Markdown backslash escapes (\\# \\> \\*\\* 5\\.) and trailing line-break backslashes, which
-    some converters or editors add and which would hide the '# title' / '> **Source:**' header."""
     text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!>|~])", r"\1", text)
     return re.sub(r"\\[ \t]*$", "", text, flags=re.M)
 
@@ -57,9 +37,6 @@ LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
 
 
 def unwrap(paragraph):
-    """Join hard-wrapped lines (e.g. pandoc's 72-column output) back into whole sentences.
-    Each list item stays on its own line, with its wrapped continuation lines joined to it.
-    Headings and table rows are never joined to their neighbours."""
     out = []
     for line in paragraph.split("\n"):
         keep_apart = (not out or LIST_ITEM.match(line)
@@ -73,15 +50,12 @@ def unwrap(paragraph):
 
 
 def clean(text):
-    """Light cleanup: stray HTML tags, bare page numbers, repeated footer paragraphs."""
     text = PAGE_NUM_LINE.sub("", HTML_TAG.sub("", text))
     paras = [unwrap(p.strip()) for p in re.split(r"\n\s*\n", text)]
     return "\n\n".join(p for p in paras if p and not BOILERPLATE.search(p))
 
 
 def load_documents(md_dir=MD_DIR, files=None):
-    """Replaces PyPDFLoader: the PDFs are already Markdown. A merged file is split into
-    one Document per guide so every passage keeps its guide title as metadata."""
     docs = []
     for path in md_files(md_dir, files):
         text = unescape(path.read_text(encoding="utf-8", errors="ignore"))
@@ -100,9 +74,6 @@ def load_documents(md_dir=MD_DIR, files=None):
 
 
 def split_sections(text, min_len=120):
-    """Cut a guide at its markdown headings so each section becomes its own passage.
-    A heading with almost no text under it (e.g. a title directly above a sub-heading)
-    is joined to the section that follows it."""
     out, carry = [], ""
     for part in re.split(r"\n(?=#{1,6}[ \t])", text.strip()):
         part = f"{carry}\n\n{part}".strip() if carry else part.strip()
@@ -120,13 +91,11 @@ def split_sections(text, min_len=120):
 
 
 def split_documents(documents, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP):
-    """Section split first (one passage per heading), then the lab's RecursiveCharacterTextSplitter
-    for any section longer than chunk_size."""
     sections = [Document(page_content=sec, metadata=dict(doc.metadata))
                 for doc in documents for sec in split_sections(doc.page_content)]
     splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     chunks = splitter.split_documents(sections)
-    counter = {}  # number the passages of each guide in reading order, so "next passage" is possible
+    counter = {}
     for c in chunks:
         n = counter.get(c.metadata["source"], 0)
         c.metadata["chunk"] = n
@@ -139,14 +108,12 @@ def get_index(md_dir=MD_DIR, files=None):
     return split_documents(load_documents(md_dir, files))
 
 
-# ------------------------------------------- step 4: keyword retrieval (BM25)
 STOPWORDS = {"the", "a", "an", "of", "and", "or", "to", "in", "on", "for", "is", "are", "was", "were", "be",
              "it", "its", "this", "that", "these", "those", "with", "as", "by", "at", "from", "how", "what",
              "which", "who", "when", "where", "why", "do", "does", "did", "i", "you", "we", "can", "should",
              "my", "me", "about", "take", "there", "any", "tell", "ang", "ng", "mga", "sa", "ba", "ay", "na",
              "ko", "mo", "si"}
 
-# Alternate names only; broader or associated terms are not interchangeable.
 ALIASES = {
     "ampalaya": ("bitter gourd",),
     "bitter gourd": ("ampalaya",),
@@ -267,7 +234,7 @@ def tokenize(text):
 WHAT_IS = re.compile(r"\s*what\s+(?:is|are)\s+(?!the\b)", re.I)
 DEFINITION_HEADING = re.compile(
     r"\bwhat\s+(?:is|are)\b|\bwhat\s+[\w-]+\s+is\b|\bbiology of\b", re.I)
-DEFINITION = "whatis"  # marker token, not a real word
+DEFINITION = "whatis"
 STEP_HEADING = re.compile(r"\bsteps?\b", re.I)
 STEP_NUMBER_HEADING = re.compile(r"\bsteps?\s+(\d+)(?:\s*[-–]\s*\d+)?", re.I)
 NUMBERED_ITEM = re.compile(r"^\s*(\d+)\.\s+\S", re.M)
@@ -407,7 +374,7 @@ class BM25Retriever:
         if order and HOW_TO.search(question):
             first = self._first_step(order[0])
             order = [first] + [i for i in order if i != first]
-        return [self.chunks[i] for i in order[:k]]  # empty list when no word matches
+        return [self.chunks[i] for i in order[:k]]
 
     def _heading(self, i):
         return " ".join(HEADING_LINE.findall(self.chunks[i].page_content))
