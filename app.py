@@ -126,8 +126,8 @@ with st.sidebar:
 
 st.markdown(
     '<div class="hero"><h3>🌾 Agri Assistant</h3>'
-    "<p>Ask questions about agriculture in the Cordillera Region.</p>"
-    unsafe_allow_html=True,
+    "<p>Ask questions about agriculture in the Cordillera Region.</p>",
+      unsafe_allow_html=True,
 )
 
 prompt = st.chat_input("Ask a question, e.g. how do I make compost?")
