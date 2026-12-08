@@ -104,7 +104,6 @@ def split_documents(documents, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLA
 
 
 def get_index(md_dir=MD_DIR, files=None):
-    """The whole 'index' is just the list of passages, rebuilt in memory (takes well under a second)."""
     return split_documents(load_documents(md_dir, files))
 
 
@@ -170,7 +169,6 @@ SAFE_WEED_CONTROL = re.compile(
 
 
 def normalize_query_language(question):
-    """Translate common Tagalog question forms and crop names into BM25-searchable terms."""
     normalized = unicodedata.normalize("NFKC", question)
     for pattern, replacement in TAGALOG_REPLACEMENTS:
         normalized = pattern.sub(replacement, normalized)
@@ -178,7 +176,6 @@ def normalize_query_language(question):
 
 
 def query_language_response(question):
-    """Ask users to use English when a common Tagalog question word is present."""
     normalized = unicodedata.normalize("NFKC", question)
     if TAGALOG_QUESTION_WORD.search(normalized):
         return "I can only understand English. Please ask your question in English."
@@ -186,7 +183,6 @@ def query_language_response(question):
 
 
 def query_topic_response(question):
-    """Return guidance when a question has no usable topic for keyword search."""
     normalized = normalize_query_language(question)
     terms = tokenize(normalized)
     if not terms or all(HARMFUL_ACTION.fullmatch(term) for term in terms):
@@ -195,7 +191,6 @@ def query_topic_response(question):
 
 
 def query_restriction_response(question):
-    """Return a user-facing refusal for profanity or intentional requests to harm plants."""
     normalized = normalize_query_language(question)
     if PROFANITY.search(unicodedata.normalize("NFKC", question)):
         return "Please rephrase your question without profanity, and I’ll try to help with your agriculture question."
@@ -269,9 +264,6 @@ HEADING_LINE = re.compile(r"^#{1,6}[ \t]+(.+)$", re.M)
 
 
 class BM25Retriever:
-    """Plain-Python BM25: scores each passage by the question's words, weighted by how rare each word is.
-    Headings count extra, and crop-specific growing queries prefer matching starting-stage passages."""
-
     def __init__(self, chunks, k1=1.5, b=0.5, heading_boost=3):
         self.chunks, self.k1, self.b = chunks, k1, b
         self.tf = []
@@ -289,7 +281,6 @@ class BM25Retriever:
         self.idf = {w: math.log(1 + (n - d + 0.5) / (d + 0.5)) for w, d in df.items()}
 
     def query_terms(self, question):
-        """{word: weight}. Exact query terms dominate; true aliases are lower-weight hints."""
         query_tokens = tokenize(question)
         terms = {w: 1.0 for w in query_tokens}
         for alias, alternatives in ALIASES.items():
@@ -387,7 +378,6 @@ class BM25Retriever:
         return int(item.group(1)) if item else None
 
     def _first_step(self, i):
-        """If passage i is part of a numbered procedure ('Steps 6-7'), go back to where that procedure starts."""
         if not STEP_HEADING.search(self._heading(i)):
             return i
         while (i > 0 and self.chunks[i - 1].metadata["source"] == self.chunks[i].metadata["source"]
@@ -401,7 +391,6 @@ def get_retriever(chunks):
 
 
 def load_passages(chunks):
-    """{(source, chunk number): passage} for every passage, used to find the next passage."""
     return {
         (c.metadata["source"], c.metadata["chunk"]):
             {"title": c.metadata.get("title", ""), "source": c.metadata["source"],
@@ -417,21 +406,15 @@ FOLLOW_UP_WORD = re.compile(r"^\s*(?:more|next|continue)\b", re.I)
 
 
 def is_follow_up(question):
-    """True for 'are there more steps?', 'next', 'continue'... questions that only make sense after an answer.
-    A bare 'more'/'next' only counts when the question is that short, so 'more compost tips' still searches."""
     words = len(question.split())
     return bool((FOLLOW_UP_PHRASE.match(question) and words <= 8) or (FOLLOW_UP_WORD.match(question) and words <= 2))
 
 
 def build_vocabulary(chunks):
-    """Every word (6+ letters) that appears in the knowledge base, used to fix typos in questions."""
     return {w for c in chunks for w in re.findall(r"[a-z]{6,}", c.page_content.lower())}
 
 
 def correct_query(query, vocabulary, cutoff=0.8):
-    """Fix misspelled words using the knowledge base's own vocabulary
-    ('porpagation' -> 'propagation'). Short words and words already in the vocabulary are left alone,
-    since keyword search cannot match a misspelled key term at all."""
     parts = re.findall(r"[A-Za-z]+|[^A-Za-z]+", query)
     fixed = []
     for p in parts:
