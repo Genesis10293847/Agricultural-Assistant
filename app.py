@@ -127,7 +127,6 @@ with st.sidebar:
 st.markdown(
     '<div class="hero"><h3>🌾 Agri Assistant</h3>'
     "<p>Ask questions about agriculture in the Cordillera Region.</p>"
-    '<span class="badge">Local · Keyword search · Retrieval only</span></div>',
     unsafe_allow_html=True,
 )
 
